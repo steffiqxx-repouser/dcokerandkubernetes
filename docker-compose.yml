@@ -1,0 +1,38 @@
+# Sample Docker Compose setup for ABCSpringBoot App and MySQL.
+# Build/tag your Spring Boot image as abcspringboot-app:latest before starting this stack.
+services:
+  abcspringboot-app:
+    image: abcspringboot-app:latest
+    container_name: abcspringboot-app
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/abcdb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-abcuser}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-abcpassword}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.4
+    container_name: abcspringboot-mysql
+    environment:
+      MYSQL_DATABASE: abcdb
+      MYSQL_USER: ${MYSQL_USER:-abcuser}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-abcpassword}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-localrootpassword}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
