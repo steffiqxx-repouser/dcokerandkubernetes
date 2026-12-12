@@ -1,1 +1,213 @@
-placeholder
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Deploy the SpringBootApp container to Amazon ECS Fargate behind an Application Load Balancer.
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: URI of the SpringBootApp container image (for example, an ECR image URI including a tag).
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC where the load balancer and ECS service will run.
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet in one Availability Zone.
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet in a different Availability Zone.
+  HealthCheckPath:
+    Type: String
+    Default: /actuator/health
+    Description: HTTP path the load balancer uses to check application health on both ports.
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Number of SpringBootApp tasks to run.
+
+Resources:
+  SpringBootAppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/SpringBootApp
+      RetentionInDays: 14
+
+  SpringBootAppTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  SpringBootAppCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: SpringBootApp
+
+  SpringBootAppLoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow web traffic to the SpringBootApp load balancer.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 8082
+          ToPort: 8082
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  SpringBootAppTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow application traffic only from the load balancer.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !GetAtt SpringBootAppLoadBalancerSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 8082
+          ToPort: 8082
+          SourceSecurityGroupId: !GetAtt SpringBootAppLoadBalancerSecurityGroup.GroupId
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  SpringBootAppLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: SpringBootApp
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      SecurityGroups:
+        - !Ref SpringBootAppLoadBalancerSecurityGroup
+
+  SpringBootAppTargetGroup8080:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: SpringBootApp-8080
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8080
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPort: traffic-port
+      HealthCheckPath: !Ref HealthCheckPath
+      Matcher:
+        HttpCode: '200-399'
+
+  SpringBootAppTargetGroup8082:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: SpringBootApp-8082
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8082
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPort: traffic-port
+      HealthCheckPath: !Ref HealthCheckPath
+      Matcher:
+        HttpCode: '200-399'
+
+  SpringBootAppListener8080:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref SpringBootAppLoadBalancer
+      Port: 8080
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref SpringBootAppTargetGroup8080
+
+  SpringBootAppListener8082:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref SpringBootAppLoadBalancer
+      Port: 8082
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref SpringBootAppTargetGroup8082
+
+  SpringBootAppTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: SpringBootApp
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt SpringBootAppTaskExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: SpringBootApp
+          Image: !Ref ImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+            - ContainerPort: 8082
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref SpringBootAppLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: SpringBootApp
+
+  SpringBootAppService:
+    Type: AWS::ECS::Service
+    DependsOn:
+      - SpringBootAppListener8080
+      - SpringBootAppListener8082
+    Properties:
+      ServiceName: SpringBootApp
+      Cluster: !Ref SpringBootAppCluster
+      TaskDefinition: !Ref SpringBootAppTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      HealthCheckGracePeriodSeconds: 60
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups:
+            - !Ref SpringBootAppTaskSecurityGroup
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+      LoadBalancers:
+        - ContainerName: SpringBootApp
+          ContainerPort: 8080
+          TargetGroupArn: !Ref SpringBootAppTargetGroup8080
+        - ContainerName: SpringBootApp
+          ContainerPort: 8082
+          TargetGroupArn: !Ref SpringBootAppTargetGroup8082
+
+Outputs:
+  LoadBalancerUrl8080:
+    Description: SpringBootApp URL on port 8080.
+    Value: !Sub 'http://${SpringBootAppLoadBalancer.DNSName}:8080'
+  LoadBalancerUrl8082:
+    Description: SpringBootApp URL on port 8082.
+    Value: !Sub 'http://${SpringBootAppLoadBalancer.DNSName}:8082'
+  ECSClusterName:
+    Description: ECS cluster running SpringBootApp.
+    Value: !Ref SpringBootAppCluster
