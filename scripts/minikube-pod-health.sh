@@ -35,14 +35,12 @@ failure_reasons = {
 for pod in pods:
     status = pod.get("status", {})
     phase = status.get("phase", "Unknown")
-    container_statuses = (
-        status.get("containerStatuses", [])
-        + status.get("initContainerStatuses", [])
-    )
+    container_statuses = status.get("containerStatuses", [])
+    all_statuses = container_statuses + status.get("initContainerStatuses", [])
     has_failed_container = any(
         container.get("state", {}).get("terminated", {}).get("exitCode", 0) != 0
         or container.get("state", {}).get("waiting", {}).get("reason") in failure_reasons
-        for container in container_statuses
+        for container in all_statuses
     )
 
     if phase == "Failed" or has_failed_container:
